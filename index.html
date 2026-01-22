@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Aether | Kinetic Generative Art</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body, html {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #030303;
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            touch-action: none; /* Prevents default browser zoom/scroll */
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #grain {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: url('https://grainy-gradients.vercel.app/noise.svg');
+            opacity: 0.04;
+            pointer-events: none;
+            z-index: 15;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 2.5rem;
+            color: rgba(255, 255, 255, 0.4);
+            z-index: 20;
+        }
+
+        .interactive { pointer-events: auto; }
+
+        .glass {
+            background: rgba(255, 255, 255, 0.02);
+            backdrop-filter: blur(15px);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-radius: 4px;
+            transition: all 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+        }
+
+        .glass:hover {
+            background: rgba(255, 255, 255, 0.05);
+            border-color: rgba(255, 255, 255, 0.15);
+            color: white;
+        }
+
+        .title-text {
+            letter-spacing: 0.6em;
+            text-transform: uppercase;
+            font-weight: 300;
+            font-size: 0.7rem;
+        }
+
+        #vignette {
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            pointer-events: none;
+            background: radial-gradient(circle at center, transparent 20%, rgba(0,0,0,0.9) 100%);
+            z-index: 5;
+        }
+
+        .status-pill {
+            background: rgba(255, 255, 255, 0.05);
+            padding: 2px 8px;
+            border-radius: 99px;
+            font-size: 9px;
+            font-family: monospace;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="grain"></div>
+    <div id="vignette"></div>
+    <canvas id="canvas"></canvas>
+
+    <div id="ui-layer">
+        <div class="flex justify-between items-start">
+            <div class="flex flex-col gap-1">
+                <span class="title-text text-white">Project Aether</span>
+                <span class="text-[9px] opacity-40 font-mono">NODE_TYPE: FLOW_FIELD // INFLUENCE: <span id="radius-val">300</span>px</span>
+            </div>
+            <div class="glass p-5 interactive cursor-help text-[10px] max-w-[240px] leading-relaxed">
+                <span class="text-white opacity-80 uppercase block mb-2 font-bold tracking-widest">Tactile Controls</span>
+                SCROLL or PINCH to adjust the interaction radius. <br>
+                CLICK to release an aetheric pulse.
+            </div>
+        </div>
+
+        <div class="flex justify-between items-end">
+            <div class="flex gap-4 interactive">
+                <button onclick="toggleFlow()" id="flowBtn" class="glass px-8 py-3 text-[10px] uppercase tracking-[0.3em] font-medium">
+                    State: Kinetic
+                </button>
+                <button onclick="clearField()" class="glass px-8 py-3 text-[10px] uppercase tracking-[0.3em] font-medium">
+                    Purge
+                </button>
+            </div>
+            
+            <div class="flex flex-col items-end gap-1">
+                <span id="coord-display" class="text-[9px] font-mono tracking-tighter opacity-30">0.0000 // 0.0000</span>
+                <span class="title-text opacity-40">Ooij Nexus // 51.84° N, 5.94° E</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d', { alpha: false });
+        const coordDisplay = document.getElementById('coord-display');
+        const radiusDisplay = document.getElementById('radius-val');
+        
+        let width, height;
+        let particles = [];
+        let ripples = [];
+        let mouse = { x: -1000, y: -1000, active: false };
+        let hue = 210;
+        let isFlowing = true;
+        let tick = 0;
+        let lastPinchDist = null;
+
+        const SETTINGS = {
+            particleCount: window.innerWidth < 768 ? 80 : 160,
+            connectionDistance: 160,
+            mouseRadius: 250,
+            minRadius: 50,
+            maxRadius: 800,
+            friction: 0.94,
+            springStrength: 0.003,
+            particleSize: 1.2,
+            flowIntensity: 0.15
+        };
+
+        class Ripple {
+            constructor(x, y) {
+                this.x = x; this.y = y;
+                this.r = 0;
+                this.maxR = Math.max(width, height) * 0.8;
+                this.speed = 12;
+                this.life = 1.0;
+            }
+            update() {
+                this.r += this.speed;
+                this.life -= 0.01;
+                return this.life > 0;
+            }
+        }
+
+        class Particle {
+            constructor() { this.init(); }
+            init() {
+                this.x = Math.random() * width;
+                this.y = Math.random() * height;
+                this.originX = this.x;
+                this.originY = this.y;
+                this.vx = 0; this.vy = 0;
+                this.radius = Math.random() * SETTINGS.particleSize + 0.5;
+                this.colorOffset = Math.random() * 40;
+            }
+            update() {
+                if (isFlowing) {
+                    const angle = (Math.sin(this.x * 0.005 + tick * 0.01) + Math.cos(this.y * 0.005 + tick * 0.01)) * Math.PI;
+                    this.vx += Math.cos(angle) * SETTINGS.flowIntensity;
+                    this.vy += Math.sin(angle) * SETTINGS.flowIntensity;
+                }
+                let dx = this.originX - this.x;
+                let dy = this.originY - this.y;
+                this.vx += dx * SETTINGS.springStrength;
+                this.vy += dy * SETTINGS.springStrength;
+
+                if (mouse.active) {
+                    let mdx = mouse.x - this.x;
+                    let mdy = mouse.y - this.y;
+                    let dist = Math.sqrt(mdx * mdx + mdy * mdy);
+                    if (dist < SETTINGS.mouseRadius) {
+                        let force = (SETTINGS.mouseRadius - dist) / SETTINGS.mouseRadius;
+                        this.vx -= mdx * force * 0.06;
+                        this.vy -= mdy * force * 0.06;
+                    }
+                }
+
+                ripples.forEach(r => {
+                    let rdx = this.x - r.x;
+                    let rdy = this.y - r.y;
+                    let rdist = Math.sqrt(rdx * rdx + rdy * rdy);
+                    let diff = Math.abs(rdist - r.r);
+                    if (diff < 50) {
+                        let force = (50 - diff) / 50 * r.life * 15;
+                        this.vx += (rdx / rdist) * force;
+                        this.vy += (rdy / rdist) * force;
+                    }
+                });
+
+                this.vx *= SETTINGS.friction;
+                this.vy *= SETTINGS.friction;
+                this.x += this.vx;
+                this.y += this.vy;
+            }
+            draw() {
+                const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+                const alpha = Math.min(0.2 + speed * 0.2, 0.8);
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius + speed * 0.5, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${hue + this.colorOffset}, 80%, 70%, ${alpha})`;
+                ctx.fill();
+            }
+        }
+
+        function init() {
+            resize();
+            particles = Array.from({ length: SETTINGS.particleCount }, () => new Particle());
+            ripples = [];
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width * window.devicePixelRatio;
+            canvas.height = height * window.devicePixelRatio;
+            canvas.style.width = `${width}px`;
+            canvas.style.height = `${height}px`;
+            ctx.scale(window.devicePixelRatio, window.devicePixelRatio);
+        }
+
+        function drawConnections() {
+            for (let i = 0; i < particles.length; i++) {
+                for (let j = i + 1; j < particles.length; j++) {
+                    const p1 = particles[i]; const p2 = particles[j];
+                    const dx = p1.x - p2.x; const dy = p1.y - p2.y;
+                    const distSq = dx * dx + dy * dy;
+                    if (distSq < SETTINGS.connectionDistance * SETTINGS.connectionDistance) {
+                        const dist = Math.sqrt(distSq);
+                        const alpha = (1 - (dist / SETTINGS.connectionDistance)) * 0.25;
+                        const vSum = Math.abs(p1.vx) + Math.abs(p1.vy) + Math.abs(p2.vx) + Math.abs(p2.vy);
+                        ctx.beginPath();
+                        ctx.moveTo(p1.x, p1.y);
+                        ctx.lineTo(p2.x, p2.y);
+                        ctx.strokeStyle = `hsla(${hue + (vSum * 10)}, 70%, 60%, ${alpha})`;
+                        ctx.lineWidth = 0.5 + (vSum * 0.2);
+                        ctx.stroke();
+                    }
+                }
+            }
+        }
+
+        function animate() {
+            ctx.fillStyle = 'rgba(3, 3, 3, 0.2)';
+            ctx.fillRect(0, 0, width, height);
+            tick++;
+            hue = (hue + 0.05) % 360;
+            ripples = ripples.filter(r => r.update());
+            particles.forEach(p => { p.update(); p.draw(); });
+            drawConnections();
+            
+            if (mouse.active) {
+                // Main interaction point
+                ctx.beginPath();
+                ctx.arc(mouse.x, mouse.y, 4, 0, Math.PI * 2);
+                ctx.fillStyle = `hsla(${hue}, 100%, 80%, 0.8)`;
+                ctx.fill();
+
+                // Influence Radius Visualizer
+                ctx.beginPath();
+                ctx.arc(mouse.x, mouse.y, SETTINGS.mouseRadius, 0, Math.PI * 2);
+                ctx.strokeStyle = `hsla(${hue}, 100%, 70%, 0.1)`;
+                ctx.lineWidth = 1;
+                ctx.setLineDash([5, 15]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            requestAnimationFrame(animate);
+        }
+
+        // Scroll Influence Logic
+        window.addEventListener('wheel', (e) => {
+            SETTINGS.mouseRadius -= e.deltaY * 0.5;
+            SETTINGS.mouseRadius = Math.max(SETTINGS.minRadius, Math.min(SETTINGS.maxRadius, SETTINGS.mouseRadius));
+            radiusDisplay.innerText = Math.round(SETTINGS.mouseRadius);
+        }, { passive: true });
+
+        // Touch Pinch Influence Logic
+        const getTouchDist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+        const handleInteraction = (e) => {
+            if (e.touches && e.touches.length === 2) {
+                const dist = getTouchDist(e.touches);
+                if (lastPinchDist !== null) {
+                    const delta = dist - lastPinchDist;
+                    SETTINGS.mouseRadius += delta * 1.5;
+                    SETTINGS.mouseRadius = Math.max(SETTINGS.minRadius, Math.min(SETTINGS.maxRadius, SETTINGS.mouseRadius));
+                    radiusDisplay.innerText = Math.round(SETTINGS.mouseRadius);
+                }
+                lastPinchDist = dist;
+            }
+
+            const x = e.clientX || (e.touches && e.touches[0].clientX);
+            const y = e.clientY || (e.touches && e.touches[0].clientY);
+            mouse.x = x; mouse.y = y;
+            mouse.active = true;
+            coordDisplay.innerText = `${(x/width).toFixed(4)} // ${(y/height).toFixed(4)}`;
+        };
+
+        window.addEventListener('mousemove', handleInteraction);
+        window.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) lastPinchDist = getTouchDist(e.touches);
+            handleInteraction(e);
+        });
+        window.addEventListener('touchmove', handleInteraction);
+        window.addEventListener('touchend', () => { lastPinchDist = null; });
+        
+        window.addEventListener('mousedown', (e) => {
+            if (e.button === 0) ripples.push(new Ripple(e.clientX, e.clientY));
+        });
+
+        function toggleFlow() {
+            isFlowing = !isFlowing;
+            document.getElementById('flowBtn').innerText = `State: ${isFlowing ? 'Kinetic' : 'Static'}`;
+        }
+        function clearField() { particles.forEach(p => p.init()); ripples = []; }
+        window.addEventListener('resize', init);
+        window.addEventListener('mouseout', () => { mouse.active = false; });
+
+        init();
+        animate();
+    </script>
+</body>
+</html>
